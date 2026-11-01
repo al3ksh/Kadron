@@ -137,4 +137,4 @@ The interface rules are in [DESIGN.md](DESIGN.md), and scope and constraints are
 
 ## License
 
-Kadron is free software under the [GNU General Public License v3.0](LICENSE). Copyright © 2026 Aleks Szotek.
+Kadron is free software under the [GNU General Public License v3.0](LICENSE). Copyright © 2026 al3ksh.

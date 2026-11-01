@@ -11,7 +11,7 @@ RequestExecutionLevel user
 ManifestDPIAware true
 
 !define APP "Kadron"
-!define PUBLISHER "Aleks Szotek"
+!define PUBLISHER "al3ksh"
 !define URL "https://github.com/al3ksh/Kadron"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Kadron"
 
