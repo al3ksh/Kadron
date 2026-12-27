@@ -4,7 +4,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
-import QtMultimedia
 import QtQuick.Effects
 import QtCore
 import Kadron.Backend
@@ -26,7 +25,7 @@ ApplicationWindow {
 
     property bool forceClose: false
     property bool closeAfterSave: false
-    readonly property bool dialogOpen: quitDialog.visible || replaceDialog.visible || closeDialog.visible || recoveryDialog.visible || exportSheet.visible || settingsDialog.visible || commandPalette.visible || markerNameDialog.visible
+    readonly property bool dialogOpen: quitDialog.shown || replaceDialog.shown || closeDialog.shown || recoveryDialog.shown || exportSheet.shown || settingsDialog.shown || commandPalette.shown || markerNameDialog.shown
     property bool closeAfterSaveProject: false
     property string currentMediaKey: ""
     property int currentClipIndex: -1
@@ -53,7 +52,7 @@ ApplicationWindow {
     readonly property bool stillActive: !!activeClip && (activeClip.holdMs || 0) > 0
     property real stillClockMs: 0
     readonly property bool stillRunning: stillActive && sequencePlaying && pendingCueIndex < 0 && !scrubbing
-    readonly property bool previewPlaying: player.playbackState === MediaPlayer.PlayingState || stillRunning
+    readonly property bool previewPlaying: player.playing || stillRunning
     Timer {
         id: stillTimer
         interval: 40
@@ -151,7 +150,7 @@ ApplicationWindow {
     function editState() { return JSON.stringify([Core.editorProject.clips, Core.editorProject.exportOptions()]) }
     // Keeps the audio track preview in step with the sequence while it plays.
     function syncMusic() {
-        var playing = player.playbackState === MediaPlayer.PlayingState || stillRunning || (sequencePlaying && sequenceAdvancing)
+        var playing = player.playing || stillRunning || (sequencePlaying && sequenceAdvancing)
         if (playing) {
             var here = audioIndicesAt(sequencePositionMs)
             var slots = audioSlots.slice()
@@ -169,14 +168,14 @@ ApplicationWindow {
     function syncAudioPlayer(target, slot, playing) {
         var item = slotItem(slot)
         if (!playing || !item || target.duration <= 0) {
-            if (target.playbackState === MediaPlayer.PlayingState) target.pause()
+            if (target.playing) target.pause()
             return
         }
         var position = item.inMs + sequencePositionMs - item.startMs
-        if (target.playbackState !== MediaPlayer.PlayingState) {
-            target.position = position
+        if (!target.playing) {
+            target.seek(position)
             target.play()
-        } else if (Math.abs(target.position - position) > 400) target.position = position
+        } else if (Math.abs(target.position - position) > 400) target.seek(position)
     }
     // A crash left unsaved work behind: offer it once, after the intro.
     property bool recoveryOffered: false
@@ -187,7 +186,7 @@ ApplicationWindow {
         recovery = Core.editorProject.recoveryInfo()
         if (recovery.name && !Core.editorProject.hasMedia) recoveryDialog.open()
         else if (recovery.name) Core.editorProject.discardRecovery()
-        if (!Prefs.tutorialDone && !recoveryDialog.opened && !Core.editorProject.hasMedia) tutorial.start()
+        if (!Prefs.tutorialDone && !recoveryDialog.shown && !Core.editorProject.hasMedia) tutorial.ready().start()
     }
     property int inspectorMode: 0
     property int workspace: 0
@@ -273,14 +272,14 @@ ApplicationWindow {
     }
     function togglePlayback() {
         if (stillActive) {
-            if (player.playbackState === MediaPlayer.PlayingState) player.pause()
+            if (player.playing) player.pause()
             sequenceAdvancing = false
             if (sequencePlaying) { sequencePlaying = false; return }
             if (stillClockMs >= activeClip.holdMs - 20) stillClockMs = 0
             sequencePlaying = true
             return
         }
-        if (player.playbackState === MediaPlayer.PlayingState) {
+        if (player.playing) {
             sequencePlaying = false
             sequenceAdvancing = false
             player.pause()
@@ -290,7 +289,7 @@ ApplicationWindow {
             sequencePlaying = true
             sequenceAdvancing = false
             if (player.position < Core.editorProject.inMs || player.position >= Core.editorProject.outMs - 20)
-                player.position = Core.editorProject.inMs
+                player.seek(Core.editorProject.inMs)
             player.play()
         }
     }
@@ -301,8 +300,8 @@ ApplicationWindow {
     // Only touched while playing: setting playbackRate during load stops the FFmpeg backend from showing video.
     onActiveSpeedChanged: applySpeed()
     function applySpeed() {
-        if (player.playbackState !== MediaPlayer.PlayingState) return
-        if (player.playbackRate !== activeSpeed) player.playbackRate = activeSpeed
+        if (!player.playing) return
+        player.setRate(activeSpeed)
     }
     function clipStartMs(index) {
         var items = Core.editorProject.clips, total = 0
@@ -338,7 +337,7 @@ ApplicationWindow {
     }
     // Frame rate of the active clip, for frame stepping; 30 when unknown.
     readonly property real frameRate: {
-        var rate = Number(player.metaData.value(MediaMetaData.VideoFrameRate))
+        var rate = player.frameRate
         return rate > 1 && rate < 1000 ? rate : 30
     }
     // Keyboard seeking: pauses, jumps by `deltaMs` on the sequence, like one scrub step.
@@ -358,7 +357,7 @@ ApplicationWindow {
     }
     function beginScrub(ms) {
         if (!scrubbing) scrubResume = previewPlaying
-        if (sequencePlaying || player.playbackState === MediaPlayer.PlayingState) {
+        if (sequencePlaying || player.playing) {
             sequencePlaying = false
             sequenceAdvancing = false
             player.pause()
@@ -374,7 +373,7 @@ ApplicationWindow {
     function issueSeek() {
         if (queuedSeekMs < 0) return
         seekInFlight = true
-        player.position = queuedSeekMs
+        player.seek(queuedSeekMs)
         queuedSeekMs = -1
         seekSettle.restart()
     }
@@ -390,9 +389,9 @@ ApplicationWindow {
     function finishCue() {
         if (pendingCueIndex !== Core.editorProject.activeClipIndex || pendingCueIndex < 0) return
         if (player.source.toString() !== Core.editorProject.mediaUrl.toString()) return
-        if (player.mediaStatus !== MediaPlayer.LoadedMedia && player.mediaStatus !== MediaPlayer.BufferedMedia) return
+        if (!player.loaded) return
         pendingCueIndex = -1
-        player.position = pendingSourceMs >= 0 ? pendingSourceMs : Core.editorProject.inMs
+        player.seek(pendingSourceMs >= 0 ? pendingSourceMs : Core.editorProject.inMs)
         pendingSourceMs = -1
         if (stillActive) player.pause()
         else if (sequencePlaying) player.play()
@@ -499,19 +498,19 @@ ApplicationWindow {
             for (var i = 0; i < urls.length; i++) addMedia(urls[i])
         } else if (tool === "reframe") {
             workspace = 11
-            if (!reframeArea.load(urls[0])) notice = Core.localReframe.busy ? "Wait for the current reframe to finish" : "Reframe takes a video file"
+            if (!reframeArea.ready().load(urls[0])) notice = Core.localReframe.busy ? "Wait for the current reframe to finish" : "Reframe takes a video file"
         } else if (tool === "images") {
             workspace = 10
-            imagesArea.addFiles(urls)
+            imagesArea.ready().addFiles(urls)
         } else if (tool === "pdf" || tool === "images-to-pdf") {
             workspace = 5
-            toolsArea.setPdfMode(tool === "images-to-pdf" ? "images-to-pdf" : urls.length > 1 ? "merge" : "edit")
-            toolsArea.takePdfFiles(urls)
+            toolsArea.ready().setPdfMode(tool === "images-to-pdf" ? "images-to-pdf" : urls.length > 1 ? "merge" : "edit")
+            toolsArea.ready().takePdfFiles(urls)
         } else {
             var sections = { audio: 2, compress: 3, gif: 4 }
             if (sections[tool] === undefined) return
             workspace = sections[tool]
-            toolsArea.acceptDrop([urls[0]])
+            toolsArea.ready().acceptDrop([urls[0]])
             if (urls.length > 1) notice = sectionTitle + " takes one file at a time · opened " + decodeURIComponent(urls[0].toString().split("/").pop())
         }
     }
@@ -574,7 +573,7 @@ ApplicationWindow {
         requestActivate()
     }
     function hideToTray() {
-        if (player.playbackState === MediaPlayer.PlayingState) player.pause()
+        if (player.playing) player.pause()
         hide()
         if (!Prefs.trayHintShown && Prefs.notifications) {
             Prefs.trayHintShown = true
@@ -695,16 +694,16 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { sequence: StandardKey.Open; onActivated: mediaDialog.open() }
-    Shortcut { sequence: StandardKey.Save; enabled: Core.editorProject.hasMedia; onActivated: root.saveProject() }
+    Shortcut { sequences: [StandardKey.Open]; onActivated: mediaDialog.open() }
+    Shortcut { sequences: [StandardKey.Save]; enabled: Core.editorProject.hasMedia; onActivated: root.saveProject() }
     Shortcut { sequence: "Space"; enabled: root.workspace === 0 && Core.editorProject.hasMedia; onActivated: root.togglePlayback() }
     Shortcut { sequence: "I"; enabled: root.workspace === 0 && Core.editorProject.hasMedia && !Core.exporter.busy; onActivated: Core.editorProject.setInMs(player.position) }
     Shortcut { sequence: "O"; enabled: root.workspace === 0 && Core.editorProject.hasMedia && !Core.exporter.busy; onActivated: Core.editorProject.setOutMs(player.position) }
     Shortcut { sequences: [StandardKey.Undo]; enabled: root.workspace === 0 && Core.editorProject.canUndo && !Core.exporter.busy; onActivated: Core.editorProject.undo() }
     Shortcut { sequences: [StandardKey.Redo, "Ctrl+Shift+Z"]; enabled: root.workspace === 0 && Core.editorProject.canRedo && !Core.exporter.busy; onActivated: Core.editorProject.redo() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.visible ? settingsDialog.close() : settingsDialog.open() }
-    Shortcut { sequence: "Ctrl+/"; onActivated: settingsDialog.visible && settingsDialog.section === 3 ? settingsDialog.close() : settingsDialog.show(3) }
-    Shortcut { sequences: ["Ctrl+P", "Ctrl+Shift+P"]; onActivated: commandPalette.visible ? commandPalette.close() : commandPalette.show() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.shown ? settingsDialog.close() : settingsDialog.open() }
+    Shortcut { sequence: "Ctrl+/"; onActivated: settingsDialog.shown && settingsDialog.page.section === 3 ? settingsDialog.close() : settingsDialog.ready().show(3) }
+    Shortcut { sequences: ["Ctrl+P", "Ctrl+Shift+P"]; onActivated: commandPalette.shown ? commandPalette.close() : commandPalette.ready().show() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.workspace === 0 && Core.editorProject.hasMedia && !root.dialogOpen; onActivated: root.closeEditing() }
     // Frame steps, J/K/L and one-second jumps; the timeline keeps its own arrows while focused.
     readonly property bool keyboardSeek: workspace === 0 && Core.editorProject.hasMedia && !dialogOpen && !Core.exporter.busy
@@ -927,9 +926,10 @@ ApplicationWindow {
         var options = Core.editorProject.exportOptions()
         options.preset = Prefs.exportPreset
         options.loudnorm = Prefs.exportLoudnorm
-        var range = exportSheet.range
+        // Only the sheet leads here, so it is loaded.
+        const sheet = exportSheet.ready(), range = sheet.range
         if (range) { options.rangeStartMs = range.startMs; options.rangeEndMs = range.endMs }
-        var lossless = exportSheet.losslessCut && !Core.editorProject.mixed
+        var lossless = sheet.losslessCut && !Core.editorProject.mixed
         if (!lossless && Prefs.watermarkEnabled && Prefs.watermarkPath.length > 0) {
             if (Core.editorProject.fileExists(Prefs.watermarkPath))
                 options.watermark = { path: Prefs.watermarkPath, corner: Prefs.watermarkCorner, opacity: Prefs.watermarkOpacity, size: Prefs.watermarkSize }
@@ -1006,27 +1006,58 @@ ApplicationWindow {
         var item = Core.editorProject.markerItems[index]
         if (!item) return
         renamingMarker = index
-        markerNameField.text = item.name || ""
-        markerNameDialog.open()
+        markerNameDialog.ready().rename(item.name || "")
     }
 
-    SettingsDialog {
+    // Pages and dialogs the first frame doesn't show (see LazyPart). Main.cpp
+    // calls preloadParts once the window has drawn; they then load one after
+    // another, so opening one is as quick as if it had been there all along.
+    readonly property var lazyParts: [toolsArea, settingsDialog, commandPalette, exportSheet, shareArea, imagesArea, reframeArea, tutorial,
+                                      quitDialog, closeDialog, replaceDialog, replaceSourceDialog, markerNameDialog, recoveryDialog]
+    function preloadParts() { preloadTimer.start() }
+    // Everything at once, for screenshot runs and tests that look inside.
+    function loadParts() { for (const part of lazyParts) part.ready() }
+    Timer {
+        id: preloadTimer
+        interval: 60
+        repeat: true
+        onTriggered: {
+            for (const part of root.lazyParts) {
+                if (part.status === Loader.Loading) return
+                if (!part.active) { part.preload = true; return }
+            }
+            stop()
+        }
+    }
+
+    LazyDialog {
         id: settingsDialog
-        objectName: "settingsDialog"
-        onTutorialRequested: tutorial.start()
-        onUpdateRequested: sidebar.installUpdate()
+        source: "SettingsDialog.qml"
+        onLoaded: item.objectName = "settingsDialog"
+    }
+    Connections {
+        target: settingsDialog.item
+        function onTutorialRequested() { tutorial.ready().start() }
+        function onUpdateRequested() { sidebar.installUpdate() }
     }
 
-    Tutorial {
+    LazyDialog {
         id: tutorial
-        objectName: "tutorial"
-        onPageRequested: function(page) { root.workspace = page; root.inspectorMode = 0 }
+        source: "Tutorial.qml"
+        onLoaded: item.objectName = "tutorial"
+    }
+    Connections {
+        target: tutorial.item
+        function onPageRequested(page) { root.workspace = page; root.inspectorMode = 0 }
     }
 
-    CommandPalette {
+    LazyDialog {
         id: commandPalette
-        objectName: "commandPalette"
-        source: root.paletteCommands
+        source: "CommandPalette.qml"
+        onLoaded: {
+            item.objectName = "commandPalette"
+            page.source = root.paletteCommands
+        }
     }
     function paletteCommands() {
         var editing = Core.editorProject.hasMedia && !Core.exporter.busy
@@ -1040,9 +1071,9 @@ ApplicationWindow {
             { title: "Export subtitles as SRT…", group: "File", enabled: Core.editorProject.textItems.length > 0, run: function() { root.workspace = 0; subtitleExportDialog.open() } },
             { title: "Close project", group: "File", keys: "Ctrl+W", enabled: Core.editorProject.hasMedia, run: root.closeEditing },
             { title: "Settings", group: "App", keys: "Ctrl+,", run: function() { settingsDialog.open() } },
-            { title: "Keyboard shortcuts", group: "App", keys: "Ctrl+/", run: function() { settingsDialog.show(3) } },
-            { title: "Show the tutorial", group: "App", run: function() { tutorial.start() } },
-            { title: "About Kadron", group: "App", run: function() { settingsDialog.show(4) } }
+            { title: "Keyboard shortcuts", group: "App", keys: "Ctrl+/", run: function() { settingsDialog.ready().show(3) } },
+            { title: "Show the tutorial", group: "App", run: function() { tutorial.ready().start() } },
+            { title: "About Kadron", group: "App", run: function() { settingsDialog.ready().show(4) } }
         ]
         var pages = ["Editor", "Download", "Audio", "Compress", "GIF Studio", "PDF Tools", "QR Code", "Clips", "Drop", "Shortener", "Images", "Reframe"]
         for (var i = 0; i < pages.length; ++i)
@@ -1083,41 +1114,48 @@ ApplicationWindow {
         return commands
     }
 
-    ExportSheet {
+    LazyDialog {
         id: exportSheet
-        objectName: "exportSheet"
-        app: root
-        onChooseFile: exportDialog.open()
+        sourceComponent: ExportSheet {
+            objectName: "exportSheet"
+            app: root
+            onChooseFile: exportDialog.open()
+        }
     }
-    StudioDialog {
+    LazyDialog {
         id: replaceSourceDialog
-        objectName: "replaceSourceDialog"
-        heading: "Replace the original?"
-        message: decodeURIComponent(root.exportSourceUrl.toString().replace(/^.*\//, "")) + " goes to the Recycle Bin and the export takes its name. "
-                 + "The editor then opens the new file; your edits are already in it."
-        iconName: "file"
-        EditorButton { text: "Replace"; primary: true; onClicked: { replaceSourceDialog.close(); root.replaceSource() } }
-        EditorButton { text: "Cancel"; subtle: true; onClicked: replaceSourceDialog.close() }
+        sourceComponent: StudioDialog {
+            objectName: "replaceSourceDialog"
+            heading: "Replace the original?"
+            message: decodeURIComponent(root.exportSourceUrl.toString().replace(/^.*\//, "")) + " goes to the Recycle Bin and the export takes its name. "
+                     + "The editor then opens the new file; your edits are already in it."
+            iconName: "file"
+            EditorButton { text: "Replace"; primary: true; onClicked: { replaceSourceDialog.close(); root.replaceSource() } }
+            EditorButton { text: "Cancel"; subtle: true; onClicked: replaceSourceDialog.close() }
+        }
     }
-    StudioDialog {
+    LazyDialog {
         id: markerNameDialog
-        objectName: "markerNameDialog"
-        heading: "Name the marker"
-        message: "The name becomes the chapter title in exports and copied chapters."
-        iconName: "marker"
-        onOpened: { markerNameField.forceActiveFocus(); markerNameField.selectAll() }
-        body: [
-            EditorField {
-                id: markerNameField
-                objectName: "markerNameField"
-                Layout.fillWidth: true
-                placeholderText: "Chapter title"
-                maximumLength: 80
-                onAccepted: { Core.editorProject.setMarkerName(root.renamingMarker, text); markerNameDialog.close() }
-            }
-        ]
-        EditorButton { text: "Save"; primary: true; onClicked: { Core.editorProject.setMarkerName(root.renamingMarker, markerNameField.text); markerNameDialog.close() } }
-        EditorButton { text: "Cancel"; subtle: true; onClicked: markerNameDialog.close() }
+        sourceComponent: StudioDialog {
+            objectName: "markerNameDialog"
+            heading: "Name the marker"
+            message: "The name becomes the chapter title in exports and copied chapters."
+            iconName: "marker"
+            function rename(name) { markerNameField.text = name; open() }
+            onOpened: { markerNameField.forceActiveFocus(); markerNameField.selectAll() }
+            body: [
+                EditorField {
+                    id: markerNameField
+                    objectName: "markerNameField"
+                    Layout.fillWidth: true
+                    placeholderText: "Chapter title"
+                    maximumLength: 80
+                    onAccepted: { Core.editorProject.setMarkerName(root.renamingMarker, text); markerNameDialog.close() }
+                }
+            ]
+            EditorButton { text: "Save"; primary: true; onClicked: { Core.editorProject.setMarkerName(root.renamingMarker, markerNameField.text); markerNameDialog.close() } }
+            EditorButton { text: "Cancel"; subtle: true; onClicked: markerNameDialog.close() }
+        }
     }
     FileDialog {
         id: subtitleImportDialog
@@ -1151,153 +1189,162 @@ ApplicationWindow {
         onAccepted: root.uploadFile = selectedFile
     }
 
-    StudioDialog {
+    LazyDialog {
         id: replaceDialog
-        heading: "Replace the current project?"
-        message: "Unsaved changes in the current project will be lost."
-        iconName: "folder"
-        warning: true
-        EditorButton {
-            text: "Replace"
-            danger: true
-            onClicked: {
-                root.applyOpen(root.pendingOpenUrl, root.pendingIsProject)
-                replaceDialog.close()
+        sourceComponent: StudioDialog {
+            heading: "Replace the current project?"
+            message: "Unsaved changes in the current project will be lost."
+            iconName: "folder"
+            warning: true
+            EditorButton {
+                text: "Replace"
+                danger: true
+                onClicked: {
+                    root.applyOpen(root.pendingOpenUrl, root.pendingIsProject)
+                    replaceDialog.close()
+                }
             }
+            EditorButton { text: "Keep editing"; subtle: true; onClicked: replaceDialog.close() }
         }
-        EditorButton { text: "Keep editing"; subtle: true; onClicked: replaceDialog.close() }
     }
 
-    StudioDialog {
+    LazyDialog {
         id: recoveryDialog
-        objectName: "recoveryDialog"
-        heading: "Restore unsaved work?"
-        message: "Kadron closed before " + (root.recovery.name || "a project") + " was saved. A copy from " + (root.recovery.savedAt || "earlier")
-                 + " has " + (root.recovery.clipCount || 0) + (root.recovery.clipCount === 1 ? " clip." : " clips.")
-        iconName: "undo"
-        EditorButton {
-            text: "Restore"
+        sourceComponent: StudioDialog {
+            objectName: "recoveryDialog"
+            heading: "Restore unsaved work?"
+            message: "Kadron closed before " + (root.recovery.name || "a project") + " was saved. A copy from " + (root.recovery.savedAt || "earlier")
+                     + " has " + (root.recovery.clipCount || 0) + (root.recovery.clipCount === 1 ? " clip." : " clips.")
             iconName: "undo"
-            primary: true
-            onClicked: {
-                recoveryDialog.close()
-                root.workspace = 0
-                if (Core.editorProject.restoreRecovery()) root.notice = "Unsaved work restored · save it to keep it"
+            EditorButton {
+                text: "Restore"
+                iconName: "undo"
+                primary: true
+                onClicked: {
+                    recoveryDialog.close()
+                    root.workspace = 0
+                    if (Core.editorProject.restoreRecovery()) root.notice = "Unsaved work restored · save it to keep it"
+                }
             }
-        }
-        EditorButton {
-            text: "Discard"
-            danger: true
-            onClicked: {
-                recoveryDialog.close()
-                Core.editorProject.discardRecovery()
-            }
-        }
-    }
-
-    StudioDialog {
-        id: closeDialog
-        objectName: "closeDialog"
-        heading: "Close this project?"
-        message: "It has unsaved changes. Save them first or close without saving."
-        iconName: "close"
-        warning: true
-        EditorButton {
-            text: "Save and close"
-            primary: true
-            onClicked: {
-                closeDialog.close()
-                if (Core.editorProject.projectUrl.toString()) {
-                    if (Core.editorProject.saveProject()) root.applyClose()
-                } else {
-                    root.closeAfterSaveProject = true
-                    saveDialog.open()
+            EditorButton {
+                text: "Discard"
+                danger: true
+                onClicked: {
+                    recoveryDialog.close()
+                    Core.editorProject.discardRecovery()
                 }
             }
         }
-        EditorButton { text: "Close without saving"; danger: true; onClicked: { closeDialog.close(); root.applyClose() } }
-        EditorButton { text: "Keep editing"; subtle: true; onClicked: closeDialog.close() }
     }
 
-    StudioDialog {
+    LazyDialog {
+        id: closeDialog
+        sourceComponent: StudioDialog {
+            objectName: "closeDialog"
+            heading: "Close this project?"
+            message: "It has unsaved changes. Save them first or close without saving."
+            iconName: "close"
+            warning: true
+            EditorButton {
+                text: "Save and close"
+                primary: true
+                onClicked: {
+                    closeDialog.close()
+                    if (Core.editorProject.projectUrl.toString()) {
+                        if (Core.editorProject.saveProject()) root.applyClose()
+                    } else {
+                        root.closeAfterSaveProject = true
+                        saveDialog.open()
+                    }
+                }
+            }
+            EditorButton { text: "Close without saving"; danger: true; onClicked: { closeDialog.close(); root.applyClose() } }
+            EditorButton { text: "Keep editing"; subtle: true; onClicked: closeDialog.close() }
+        }
+    }
+
+    LazyDialog {
         id: quitDialog
-        objectName: "quitDialog"
-        heading: Core.editorProject.dirty ? "Save changes before closing?" : "Stop work and close?"
-        message: root.anyBusy
-                 ? (Core.editorProject.dirty ? "Your project has unsaved changes, and running work will stop. A server upload already submitted may continue processing."
-                                        : "Running work will stop. A server upload already submitted may continue processing.")
-                 : "Your project has unsaved changes. Save them now or close without saving."
-        iconName: Core.editorProject.dirty ? "save" : "close"
-        warning: !Core.editorProject.dirty
-        EditorButton {
-            visible: Core.editorProject.dirty
-            text: "Save and close"
-            iconName: "save"
-            primary: true
-            enabled: Core.editorProject.hasMedia
-            onClicked: root.saveAndClose()
+        sourceComponent: StudioDialog {
+            objectName: "quitDialog"
+            heading: Core.editorProject.dirty ? "Save changes before closing?" : "Stop work and close?"
+            message: root.anyBusy
+                     ? (Core.editorProject.dirty ? "Your project has unsaved changes, and running work will stop. A server upload already submitted may continue processing."
+                                            : "Running work will stop. A server upload already submitted may continue processing.")
+                     : "Your project has unsaved changes. Save them now or close without saving."
+            iconName: Core.editorProject.dirty ? "save" : "close"
+            warning: !Core.editorProject.dirty
+            EditorButton {
+                visible: Core.editorProject.dirty
+                text: "Save and close"
+                iconName: "save"
+                primary: true
+                enabled: Core.editorProject.hasMedia
+                onClicked: root.saveAndClose()
+            }
+            EditorButton {
+                text: Core.editorProject.dirty ? "Don't save" : "Stop and close"
+                danger: true
+                subtle: Core.editorProject.dirty
+                onClicked: root.fadeAndClose()
+            }
+            Item { Layout.fillWidth: true }
+            EditorButton { text: "Keep working"; subtle: true; onClicked: quitDialog.close() }
         }
-        EditorButton {
-            text: Core.editorProject.dirty ? "Don't save" : "Stop and close"
-            danger: true
-            subtle: Core.editorProject.dirty
-            onClicked: root.fadeAndClose()
-        }
-        Item { Layout.fillWidth: true }
-        EditorButton { text: "Keep working"; subtle: true; onClicked: quitDialog.close() }
     }
 
     // A seek is settled when the decoder delivers a frame, or after a short
     // fallback for audio-only media.
     Timer { id: seekSettle; interval: 90; onTriggered: root.settleSeek() }
     Connections {
-        target: previewPane.videoOutput.videoSink
-        function onVideoFrameChanged() { if (root.seekInFlight) root.settleSeek() }
+        target: previewPane
+        function onFrameShown() { if (root.seekInFlight) root.settleSeek() }
     }
 
-    MediaPlayer {
+    EditorPlayer {
         id: player
         objectName: "editorPlayer"
         source: root.releasingMedia ? "" : Core.editorProject.mediaUrl
-        audioOutput: AudioOutput { volume: editorVolume.effectiveVolume * root.clipGain * (Core.editorProject.transition === "fade" ? 1 - root.transitionDim : 1) }
+        volume: editorVolume.effectiveVolume * root.clipGain * (Core.editorProject.transition === "fade" ? 1 - root.transitionDim : 1)
+        showsVideo: true
         videoOutput: previewPane.videoOutput
-        onPlaybackStateChanged: {
-            if (playbackState !== MediaPlayer.PlayingState) root.trimPlayStopMs = -1
+        onPlaybackChanged: {
+            if (!playing) root.trimPlayStopMs = -1
             root.applySpeed()
             root.syncMusic()
         }
-        onDurationChanged: function(duration) { if (source.toString() === Core.editorProject.mediaUrl.toString()) Core.editorProject.setDurationMs(duration) }
-        onMediaStatusChanged: if (mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia) root.finishCue()
+        onDurationFound: function(duration) { if (source.toString() === Core.editorProject.mediaUrl.toString()) Core.editorProject.setDurationMs(duration) }
+        onReady: root.finishCue()
         onPositionChanged: {
-            if (playbackState === MediaPlayer.PlayingState && root.stillActive) pause()
-            else if (root.trimPlayStopMs >= 0) { if (playbackState === MediaPlayer.PlayingState && position >= root.trimPlayStopMs) pause() }
-            else if (playbackState === MediaPlayer.PlayingState && Core.editorProject.outMs > Core.editorProject.inMs && position >= Core.editorProject.outMs) {
+            if (playing && root.stillActive) pause()
+            else if (root.trimPlayStopMs >= 0) { if (playing && position >= root.trimPlayStopMs) pause() }
+            else if (playing && Core.editorProject.outMs > Core.editorProject.inMs && position >= Core.editorProject.outMs) {
                 if (root.sequencePlaying) root.advanceSequence()
                 else pause()
             }
         }
-        onErrorOccurred: function(error, errorString) {
+        onFailed: function(message) {
             root.sequencePlaying = false
             root.sequenceAdvancing = false
             root.pendingCueIndex = -1
-            root.playerError = errorString
+            root.playerError = message
         }
     }
 
     // Audio track preview: follows the sequence; ducking is approximated by
     // lowering it whenever the active clip has sound.
-    MediaPlayer {
+    EditorPlayer {
         id: audioPlayerA
         objectName: "musicPlayer"
         source: root.slotItem(0) ? root.slotItem(0).url : ""
-        onMediaStatusChanged: if (mediaStatus === MediaPlayer.LoadedMedia) root.syncMusic()
-        audioOutput: AudioOutput { volume: editorVolume.effectiveVolume * root.audioGain(0) }
+        onReady: root.syncMusic()
+        volume: editorVolume.effectiveVolume * root.audioGain(0)
     }
-    MediaPlayer {
+    EditorPlayer {
         id: audioPlayerB
         source: root.slotItem(1) ? root.slotItem(1).url : ""
-        onMediaStatusChanged: if (mediaStatus === MediaPlayer.LoadedMedia) root.syncMusic()
-        audioOutput: AudioOutput { volume: editorVolume.effectiveVolume * root.audioGain(1) }
+        onReady: root.syncMusic()
+        volume: editorVolume.effectiveVolume * root.audioGain(1)
     }
     Timer {
         interval: 250
@@ -1326,7 +1373,7 @@ ApplicationWindow {
             app: root
             Layout.preferredWidth: 188
             Layout.fillHeight: true
-            settingsOpen: settingsDialog.visible
+            settingsOpen: settingsDialog.shown
             onOpenSettings: settingsDialog.open()
         }
 
@@ -1577,48 +1624,66 @@ ApplicationWindow {
             onAddMusic: musicDialog.open()
         }
 
-        ToolsWorkspace {
+        LazyPart {
             id: toolsArea
+            source: "ToolsWorkspace.qml"
+            wanted: root.workspace >= 1 && root.workspace <= 6
             transform: Translate { id: toolsShift }
-            objectName: "toolsArea"
-            section: Math.min(root.workspace, 6)
-            visible: root.workspace >= 1 && root.workspace <= 6
+            visible: wanted
             Layout.fillWidth: true
             Layout.fillHeight: true
-            onPublishFile: function(fileUrl) {
+            onLoaded: {
+                item.objectName = "toolsArea"
+                page.section = Qt.binding(function() { return Math.min(root.workspace, 6) })
+            }
+        }
+        Connections {
+            target: toolsArea.item
+            function onPublishFile(fileUrl) {
                 root.uploadFile = fileUrl
                 root.workspace = 8
             }
-            onOpenInEditor: function(fileUrl) {
+            function onOpenInEditor(fileUrl) {
                 root.workspace = 0
                 root.requestOpen(fileUrl, false)
             }
         }
 
-        ShareWorkspace {
+        LazyPart {
             id: shareArea
+            source: "ShareWorkspace.qml"
+            wanted: root.shareWorkspace
             transform: Translate { id: shareShift }
-            section: root.workspace
-            sourceUrl: root.publishSource()
-            visible: root.shareWorkspace
+            visible: wanted
             Layout.fillWidth: true
             Layout.fillHeight: true
-            onChooseFile: uploadDialog.open()
-            onFileDropped: function(fileUrl) { root.uploadFile = fileUrl }
+            onLoaded: {
+                page.section = Qt.binding(function() { return root.workspace })
+                page.sourceUrl = Qt.binding(function() { return root.publishSource() })
+            }
+        }
+        Connections {
+            target: shareArea.item
+            function onChooseFile() { uploadDialog.open() }
+            function onFileDropped(fileUrl) { root.uploadFile = fileUrl }
         }
 
-        ImagesWorkspace {
+        LazyPart {
             id: imagesArea
+            source: "ImagesWorkspace.qml"
+            wanted: root.workspace === 10
             transform: Translate { id: imagesShift }
-            visible: root.workspace === 10
+            visible: wanted
             Layout.fillWidth: true
             Layout.fillHeight: true
         }
 
-        ReframeWorkspace {
+        LazyPart {
             id: reframeArea
+            source: "ReframeWorkspace.qml"
+            wanted: root.workspace === 11
             transform: Translate { id: reframeShift }
-            visible: root.workspace === 11
+            visible: wanted
             Layout.fillWidth: true
             Layout.fillHeight: true
         }

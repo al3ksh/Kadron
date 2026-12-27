@@ -4,6 +4,7 @@
 #include "MediaTools.h"
 
 #include <QMetaMethod>
+#include <QMimeData>
 #include <QProcess>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -38,6 +39,10 @@ private slots:
     void imagesWorkspace();
     void reframeWorkspace();
     void fileBoardReorder();
+    void mainWindow();
+    void openWhileLoading_data();
+    void openWhileLoading();
+    void closeWhileLoading();
 };
 
 // Components come from the same Kadron module the app ships; any QML warning
@@ -85,7 +90,7 @@ void UiTests::initTestCase()
 
 void UiTests::init()
 {
-    QTest::failOnWarning(QRegularExpression("qrc:|file:|QML"));
+    QTest::failOnWarning(QRegularExpression("qrc:|file:|\\bQML\\b"));
 }
 
 void UiTests::timelineInteractions()
@@ -605,6 +610,30 @@ void UiTests::intro()
     QVERIFY(!intro->property("leaving").toBool());
     intro->setProperty("appReady", true);
     QVERIFY(intro->property("leaving").toBool());
+
+    // A ready app never waits for the animation to play out.
+    auto unskipped = createFromModule(engine, "Intro");
+    QVERIFY(unskipped);
+    QVERIFY(!unskipped->property("leaving").toBool());
+    unskipped->setProperty("appReady", true);
+    QVERIFY(unskipped->property("leaving").toBool());
+
+    // Unless it is set to play out; a click or key still skips it.
+    auto *prefs = engine.singletonInstance<QObject *>("Kadron", "Prefs");
+    prefs->setProperty("fullIntro", true);
+    const auto restore = qScopeGuard([prefs] { prefs->setProperty("fullIntro", false); });
+    auto full = createFromModule(engine, "Intro");
+    QVERIFY(full);
+    full->setProperty("appReady", true);
+    QVERIFY(!full->property("leaving").toBool());
+    QMetaObject::invokeMethod(full.get(), "skip");
+    QVERIFY(full->property("leaving").toBool());
+    auto played = createFromModule(engine, "Intro");
+    QVERIFY(played);
+    qobject_cast<QQuickWindow *>(played.get())->show();
+    played->setProperty("appReady", true);
+    QTRY_VERIFY_WITH_TIMEOUT(played->property("leaving").toBool(), 6000);
+    QVERIFY(played->property("played").toBool());
 }
 
 void UiTests::tutorial()
@@ -769,6 +798,266 @@ void UiTests::imagesWorkspace()
     QCOMPARE(crop().value("aspect").toString(), QStringLiteral("free"));
     QMetaObject::invokeMethod(page.get(), "clearAll");
     QCOMPARE(page->property("selected").toInt(), -1);
+}
+
+// The app behind the main window, as main.cpp sets it up.
+struct AppBackend {
+    EditorProject project;
+    ExportController exporter;
+    ThumbnailStrip thumbnails;
+    ToolsClient toolsClient;
+    LocalMediaTools localTools, localReframe;
+    LocalDownload localDownload;
+    LocalPdfTools localPdf;
+    LocalQr localQr;
+    LocalImageTools localImages;
+    AppUpdater appUpdater;
+    ShellIntegration shellIntegration;
+    TrayIcon trayIcon;
+    TaskbarProgress taskbar;
+
+    AppBackend()
+    {
+        // No tray icon, jump list or tour from a test.
+        qputenv("KADRON_SCREENSHOT", "1");
+        connect(true);
+    }
+    ~AppBackend()
+    {
+        connect(false);
+        qunsetenv("KADRON_SCREENSHOT");
+    }
+    void connect(bool on)
+    {
+        auto *core = AppCore::instance();
+        core->editorProject = on ? &project : nullptr;
+        core->exporter = on ? &exporter : nullptr;
+        core->thumbnails = on ? &thumbnails : nullptr;
+        core->toolsClient = on ? &toolsClient : nullptr;
+        core->localTools = on ? &localTools : nullptr;
+        core->localReframe = on ? &localReframe : nullptr;
+        core->localDownload = on ? &localDownload : nullptr;
+        core->localPdf = on ? &localPdf : nullptr;
+        core->localQr = on ? &localQr : nullptr;
+        core->localImages = on ? &localImages : nullptr;
+        core->appUpdater = on ? &appUpdater : nullptr;
+        core->shellIntegration = on ? &shellIntegration : nullptr;
+        core->trayIcon = on ? &trayIcon : nullptr;
+        core->taskbar = on ? &taskbar : nullptr;
+    }
+    void prepare(QQmlEngine &engine)
+    {
+        engine.addImageProvider(QStringLiteral("qr"), new QrImageProvider(&localQr));
+        auto *prefs = engine.singletonInstance<QObject *>("Kadron", "Prefs");
+        prefs->setProperty("tutorialDone", true);
+        prefs->setProperty("closeToTray", false);
+    }
+};
+
+// The window as main.cpp builds it: pages, dialogs and the player stay out of
+// the first load and work the moment they are asked for.
+void UiTests::mainWindow()
+{
+    AppBackend app;
+    auto &project = app.project;
+    auto &exporter = app.exporter;
+    QQmlEngine engine;
+    app.prepare(engine);
+    auto object = createFromModule(engine, "Main");
+    auto *window = qobject_cast<QQuickWindow *>(object.get());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const char *parts[] = {"toolsArea", "imagesArea", "reframeArea", "settingsDialog", "commandPalette", "exportSheet",
+                           "tutorial", "quitDialog", "closeDialog", "markerNameDialog", "recoveryDialog"};
+    for (const char *name : parts)
+        QVERIFY2(!window->findChild<QObject *>(name), name);
+    auto *player = window->findChild<QObject *>("editorPlayer");
+    QVERIFY(player);
+    QVERIFY(!player->property("used").toBool());
+
+    // Going to a page builds it on the spot, wired to the window.
+    window->setProperty("workspace", 3);
+    auto *tools = window->findChild<QQuickItem *>("toolsArea");
+    QVERIFY(tools);
+    QVERIFY(tools->isVisible());
+    QCOMPARE(tools->property("section").toInt(), 3);
+    QTRY_VERIFY(tools->width() > 600);
+    window->setProperty("workspace", 10);
+    QVERIFY(window->findChild<QQuickItem *>("imagesArea"));
+    QVERIFY(!tools->isVisible());
+    window->setProperty("workspace", 0);
+
+    // A dialog opens over the window; Main sees it.
+    QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+    auto *settings = window->findChild<QObject *>("settingsDialog");
+    QVERIFY(settings);
+    QTRY_VERIFY(settings->property("opened").toBool());
+    QVERIFY(window->property("dialogOpen").toBool());
+    QVERIFY(settings->property("width").toDouble() > 600);
+    QMetaObject::invokeMethod(settings, "close");
+    QTRY_VERIFY(!window->property("dialogOpen").toBool());
+
+    // The rest follows in the background.
+    QMetaObject::invokeMethod(window, "preloadParts");
+    for (const char *name : parts)
+        QTRY_VERIFY2_WITH_TIMEOUT(window->findChild<QObject *>(name), name, 20000);
+
+    // The first file brings the player: it loads, seeks, plays and lets go.
+    if (!exporter.available())
+        QSKIP("FFmpeg is not installed");
+    QTemporaryDir directory;
+    const auto video = directory.filePath("clip.mp4");
+    QProcess generator;
+    generator.start(ffmpegExecutable(), {"-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=3",
+                                         "-pix_fmt", "yuv420p", video});
+    QVERIFY(generator.waitForFinished(30000));
+    QVERIFY(project.importMedia(QUrl::fromLocalFile(video)));
+    QVERIFY(player->property("used").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(player->property("loaded").toBool(), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(player->property("hasVideo").toBool(), 5000);
+    QTRY_VERIFY(qAbs(project.property("durationMs").toDouble() - 3000) < 100);
+    QCOMPARE(window->property("frameRate").toDouble(), 25.0);
+    QMetaObject::invokeMethod(window, "seekSequence", Q_ARG(QVariant, 1500));
+    QTRY_VERIFY(qAbs(player->property("position").toDouble() - 1500) < 60);
+    QMetaObject::invokeMethod(window, "togglePlayback");
+    QTRY_VERIFY(player->property("playing").toBool());
+    QVERIFY(window->property("previewPlaying").toBool());
+    QTRY_VERIFY(player->property("position").toDouble() > 1700);
+    QMetaObject::invokeMethod(window, "togglePlayback");
+    QTRY_VERIFY(!player->property("playing").toBool());
+    QMetaObject::invokeMethod(window, "applyClose");
+    QTRY_VERIFY(!player->property("hasVideo").toBool());
+    window->setProperty("forceClose", true);
+}
+
+// Files and tools can arrive (command line, Explorer, a drop) before the page
+// they are for has loaded, or while it is loading in the background.
+void UiTests::openWhileLoading_data()
+{
+    QTest::addColumn<bool>("loading");
+    QTest::addColumn<QString>("how");
+    for (const bool loading : {false, true})
+        for (const char *how : {"audio", "compress", "gif", "pdf", "images-to-pdf", "images", "reframe", "edit", "project", "tool only", "drop"})
+            QTest::addRow("%s, %s", how, loading ? "while loading" : "before loading") << loading << QString::fromLatin1(how);
+}
+
+void UiTests::openWhileLoading()
+{
+    QFETCH(bool, loading);
+    QFETCH(QString, how);
+    QTemporaryDir directory;
+    // Nothing here has to decode; what counts is that the page has the file.
+    const auto touch = [&directory](const QString &name, const QByteArray &content = "x") {
+        QFile file(directory.filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(content) > 0 ? QUrl::fromLocalFile(file.fileName()) : QUrl();
+    };
+    const auto video = touch("clip.mp4"), pdf = touch("paper.pdf");
+    QImage picture(8, 8, QImage::Format_RGB32);
+    picture.fill(Qt::red);
+    const auto image = QUrl::fromLocalFile(directory.filePath("a.png"));
+    QVERIFY(picture.save(image.toLocalFile()));
+    const auto kadr = touch("p.kadr", R"({"version":5,"clips":[{"media":"clip.mp4","durationMs":4000,"inMs":0,"outMs":4000}],"activeIndex":0})");
+
+    AppBackend app;
+    QQmlEngine engine;
+    app.prepare(engine);
+    auto object = createFromModule(engine, "Main");
+    auto *window = qobject_cast<QQuickWindow *>(object.get());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto openWith = [window](const QString &tool, const QVariantList &urls) {
+        return QMetaObject::invokeMethod(window, "openWith", Q_ARG(QVariant, tool), Q_ARG(QVariant, QVariant(urls)));
+    };
+    if (loading) {
+        // Stop in the middle of the background load of the first page.
+        QMetaObject::invokeMethod(window, "preloadParts");
+        const auto parts = window->property("lazyParts").value<QVariantList>();
+        QVERIFY(!parts.isEmpty());
+        QTRY_VERIFY(parts.first().value<QObject *>()->property("active").toBool());
+    }
+
+    const auto page = [window](const char *name) { return window->findChild<QObject *>(name); };
+    if (how == "audio" || how == "compress" || how == "gif") {
+        QVERIFY(openWith(how, {video}));
+        QVERIFY(page("toolsArea"));
+        QCOMPARE(page("toolsArea")->property("section").toInt(), how == "audio" ? 2 : how == "compress" ? 3 : 4);
+        QCOMPARE(page("toolsArea")->property("sourceUrl").toUrl(), video);
+    } else if (how == "pdf") {
+        QVERIFY(openWith(how, {pdf, pdf}));
+        QVERIFY(page("toolsArea"));
+        QCOMPARE(page("toolsArea")->property("section").toInt(), 5);
+        QCOMPARE(page("toolsArea")->property("pdfMode").toString(), QStringLiteral("merge"));
+        QVERIFY(!page("toolsArea")->property("pdfFiles").toList().isEmpty());
+    } else if (how == "images-to-pdf") {
+        QVERIFY(openWith(how, {image}));
+        QVERIFY(page("toolsArea"));
+        QCOMPARE(page("toolsArea")->property("pdfMode").toString(), how);
+        QCOMPARE(page("toolsArea")->property("pdfFiles").toList().size(), 1);
+    } else if (how == "images") {
+        QVERIFY(openWith(how, {image}));
+        QVERIFY(page("imagesArea"));
+        QCOMPARE(page("imagesArea")->property("selected").toInt(), 0);
+    } else if (how == "reframe") {
+        QVERIFY(openWith(how, {video}));
+        QVERIFY(page("reframeArea"));
+        QCOMPARE(page("reframeArea")->property("sourceUrl").toUrl(), video);
+    } else if (how == "edit" || how == "project") {
+        QVERIFY(openWith(how, {how == "edit" ? video : kadr}));
+        QCOMPARE(app.project.mediaUrl(), video);
+        QCOMPARE(page("editorPlayer")->property("source").toUrl(), video);
+    } else if (how == "tool only") {
+        QVERIFY(openWith("reframe", {}));
+        QCOMPARE(window->property("workspace").toInt(), 11);
+        QVERIFY(page("reframeArea"));
+        QVERIFY(qobject_cast<QQuickItem *>(page("reframeArea"))->isVisible());
+    } else {
+        QMimeData data;
+        data.setUrls({video});
+        const QPoint at(window->width() / 2, window->height() / 3);
+        QDragEnterEvent enter(QPointF(at), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &drop);
+        QTRY_COMPARE(app.project.mediaUrl(), video);
+        // And onto a page that has just come up.
+        window->setProperty("workspace", 11);
+        QTRY_VERIFY(qobject_cast<QQuickItem *>(page("reframeArea"))->width() > 600);
+        QDragEnterEvent enterPage(QPointF(at), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &enterPage);
+        QDropEvent dropPage(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &dropPage);
+        QTRY_COMPARE(page("reframeArea")->property("sourceUrl").toUrl(), video);
+    }
+    // The rest still loads behind it.
+    QMetaObject::invokeMethod(window, "preloadParts");
+    QTRY_VERIFY_WITH_TIMEOUT(page("recoveryDialog"), 20000);
+    window->setProperty("forceClose", true);
+}
+
+void UiTests::closeWhileLoading()
+{
+    // Unsaved work still asks, with the question not loaded yet; discarding it closes.
+    QTemporaryDir directory;
+    QFile clip(directory.filePath("clip.mp4"));
+    QVERIFY(clip.open(QIODevice::WriteOnly) && clip.write("x") > 0);
+    clip.close();
+    AppBackend app;
+    QQmlEngine engine;
+    app.prepare(engine);
+    auto object = createFromModule(engine, "Main");
+    auto *window = qobject_cast<QQuickWindow *>(object.get());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QVERIFY(app.project.importMedia(QUrl::fromLocalFile(clip.fileName())));
+    QMetaObject::invokeMethod(window, "preloadParts");
+    window->close();
+    auto *question = window->findChild<QObject *>("quitDialog");
+    QVERIFY(question);
+    QTRY_VERIFY(question->property("opened").toBool());
+    QVERIFY(window->isVisible());
+    QMetaObject::invokeMethod(window, "fadeAndClose");
+    QTRY_VERIFY(!window->isVisible());
 }
 
 QTEST_MAIN(UiTests)

@@ -5,8 +5,10 @@ import QtQuick
 // Startup intro, shown while the main window loads (see main.cpp). The whole
 // animation is one shader (shaders/intro.frag) whose clock is advanced by
 // UniformAnimators on the render thread, so it keeps playing while the UI
-// thread is busy. It plays to the lockup, holds there until the app is ready,
-// then fades to the window colour and hands off. A click or key skips ahead.
+// thread is busy. It never keeps a ready app waiting: as soon as the main
+// window can be shown it fades to the window colour and hands off, wherever
+// the animation is; on a slow start it plays out and holds on the lockup.
+// With Prefs.fullIntro it always plays out first. A click or key skips ahead.
 Window {
     id: intro
     objectName: "introWindow"
@@ -30,9 +32,10 @@ Window {
 
     onAppReadyChanged: leaveIfDone()
     function leaveIfDone() {
-        if (leaving || !appReady || !(played || skipped)) return
+        if (leaving || !appReady || (Prefs.fullIntro && !played && !skipped)) return
         leaving = true
-        exitAnimator.start()
+        if (skipped) finished()
+        else exitAnimator.start()
     }
     function skip() {
         if (skipped || leaving) return
@@ -124,7 +127,7 @@ Window {
             uniform: "exitAmount"
             from: 0
             to: 1
-            duration: 340
+            duration: Prefs.fullIntro ? 340 : 160
             onFinished: intro.finished()
         }
     }

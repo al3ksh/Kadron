@@ -15,6 +15,8 @@ Settings {
 
     // The animated intro while the app starts (read by main.cpp at launch).
     property bool startupIntro: true
+    // Plays it to the end even when the app is ready sooner.
+    property bool fullIntro: false
 
     // The short tour shown once on first run.
     property bool tutorialDone: false

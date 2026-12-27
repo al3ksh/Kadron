@@ -516,6 +516,13 @@ Dialog {
                             checked: Prefs.startupIntro
                             onToggled: Prefs.startupIntro = checked
                         }
+                        ToolCheck {
+                            objectName: "fullIntroCheck"
+                            visible: Prefs.startupIntro
+                            text: "Always play the whole intro, even when Kadron is ready sooner"
+                            checked: Prefs.fullIntro
+                            onToggled: Prefs.fullIntro = checked
+                        }
                         EditorButton {
                             objectName: "showTutorialButton"
                             text: "Show the tutorial"
