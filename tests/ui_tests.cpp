@@ -610,6 +610,30 @@ void UiTests::intro()
     QVERIFY(!intro->property("leaving").toBool());
     intro->setProperty("appReady", true);
     QVERIFY(intro->property("leaving").toBool());
+
+    // A ready app never waits for the animation to play out.
+    auto unskipped = createFromModule(engine, "Intro");
+    QVERIFY(unskipped);
+    QVERIFY(!unskipped->property("leaving").toBool());
+    unskipped->setProperty("appReady", true);
+    QVERIFY(unskipped->property("leaving").toBool());
+
+    // Unless it is set to play out; a click or key still skips it.
+    auto *prefs = engine.singletonInstance<QObject *>("Kadron", "Prefs");
+    prefs->setProperty("fullIntro", true);
+    const auto restore = qScopeGuard([prefs] { prefs->setProperty("fullIntro", false); });
+    auto full = createFromModule(engine, "Intro");
+    QVERIFY(full);
+    full->setProperty("appReady", true);
+    QVERIFY(!full->property("leaving").toBool());
+    QMetaObject::invokeMethod(full.get(), "skip");
+    QVERIFY(full->property("leaving").toBool());
+    auto played = createFromModule(engine, "Intro");
+    QVERIFY(played);
+    qobject_cast<QQuickWindow *>(played.get())->show();
+    played->setProperty("appReady", true);
+    QTRY_VERIFY_WITH_TIMEOUT(played->property("leaving").toBool(), 6000);
+    QVERIFY(played->property("played").toBool());
 }
 
 void UiTests::tutorial()
