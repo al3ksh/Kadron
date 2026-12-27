@@ -13,6 +13,7 @@
 #include "AppUpdater.h"
 #include "ShellIntegration.h"
 #include "SingleInstance.h"
+#include "Startup.h"
 #include "TrayIcon.h"
 
 #include <QGuiApplication>
@@ -99,6 +100,8 @@ int main(int argc, char *argv[])
         && SingleInstance::forward(launch))
         return 0;
 
+    warmUpGraphics();
+    registerKadronFonts();
     EditorProject project;
     // Screenshot runs never leave or pick up a crash-recovery copy.
     if (!qEnvironmentVariableIsSet("KADRON_SCREENSHOT"))
@@ -180,6 +183,7 @@ int main(int argc, char *argv[])
         intro = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     }
     if (intro) {
+        keepCompiledShaders(intro, QStringLiteral("intro-shaders"));
         intro->setGeometry(startupGeometry());
         roundWindowCorners(intro);
         intro->show();
@@ -202,7 +206,11 @@ int main(int argc, char *argv[])
         QObject::connect(intro, SIGNAL(finished()), handoff, SLOT(finish()));
         handoff->prepare();
         QObject::connect(intro, SIGNAL(finished()), mainWindow, SLOT(revealAfterIntro()));
+        QObject::connect(handoff, &IntroHandoff::uncovered, mainWindow, [mainWindow] { finishStartup(mainWindow); });
         intro->setProperty("appReady", true);
+    } else {
+        QObject::connect(mainWindow, &QQuickWindow::frameSwapped, mainWindow, [mainWindow] { finishStartup(mainWindow); },
+                         Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
     }
 
     if (!launch.files.isEmpty() || !launch.tool.isEmpty())

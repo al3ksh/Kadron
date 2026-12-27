@@ -54,6 +54,8 @@ qt_add_qml_module(kadron_backend
         src/RemoteJobsClient.h
         src/AppCore.cpp
         src/AppCore.h
+        src/Startup.cpp
+        src/Startup.h
 )
 target_include_directories(kadron_backend PUBLIC src)
 target_link_libraries(kadron_backend PUBLIC
@@ -63,7 +65,29 @@ target_link_libraries(kadron_backend PUBLIC
     Qt6::Concurrent
 )
 if(WIN32)
-    target_link_libraries(kadron_backend PUBLIC dwmapi advapi32 shell32 ole32 uuid)
+    target_link_libraries(kadron_backend PUBLIC dwmapi d3d11 advapi32 shell32 ole32 uuid)
+    # Startup.cpp fills Qt's font database itself, which takes Qt's private
+    # headers; without them it leaves the job to Qt.
+    if(Qt6Gui_VERSION VERSION_GREATER_EQUAL 6.10)
+        find_package(Qt6 QUIET OPTIONAL_COMPONENTS GuiPrivate)
+    endif()
+    # A trial compile, as the headers can be missing or change with Qt.
+    if(TARGET Qt6::GuiPrivate)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        try_compile(KADRON_OWN_FONTS SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/Startup.cpp
+            COMPILE_DEFINITIONS -DKADRON_QT_PRIVATE_FONTS
+            LINK_LIBRARIES Qt6::Quick Qt6::Concurrent Qt6::GuiPrivate
+            CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        )
+        unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+    endif()
+    if(KADRON_OWN_FONTS)
+        message(STATUS "Startup fonts: only the ones Kadron uses (Qt private headers found)")
+        target_link_libraries(kadron_backend PRIVATE Qt6::GuiPrivate dwrite)
+        target_compile_definitions(kadron_backend PRIVATE KADRON_QT_PRIVATE_FONTS)
+    else()
+        message(STATUS "Startup fonts: all installed ones, loaded by Qt (no usable Qt private headers)")
+    endif()
 endif()
 
 qt_add_executable(kadron

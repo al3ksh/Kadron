@@ -30,6 +30,10 @@ public:
     IntroHandoff(QWindow *intro, QWindow *mainWindow);
     void prepare();
 
+signals:
+    // The main window is on screen.
+    void uncovered();
+
 public slots:
     void finish();
 

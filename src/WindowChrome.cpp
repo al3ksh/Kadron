@@ -122,6 +122,7 @@ void IntroHandoff::uncover()
     m_uncovered = true;
     setWindowCloaked(m_main, false);
     m_main->requestActivate();
+    emit uncovered();
     QTimer::singleShot(80, this, [this] {
         if (m_intro) {
             m_intro->close();
