@@ -130,6 +130,11 @@ qt_add_qml_module(kadron_ui
         qml/Sidebar.qml
         qml/TimelinePanel.qml
         qml/PreviewPane.qml
+        qml/PreviewVideo.qml
+        qml/EditorPlayer.qml
+        qml/EditorPlayerMedia.qml
+        qml/LazyPart.qml
+        qml/LazyDialog.qml
         qml/ToolsWorkspace.qml
         qml/DownloadPanel.qml
         qml/AudioPanel.qml

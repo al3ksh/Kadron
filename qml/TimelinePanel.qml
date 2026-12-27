@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtMultimedia
 import Kadron.Backend
 
 // The editor's bottom panel: the timeline toolbar and the sequence timeline.
@@ -10,7 +9,7 @@ import Kadron.Backend
 Rectangle {
     id: panel
     required property var app
-    required property MediaPlayer mediaPlayer
+    required property EditorPlayer mediaPlayer
     readonly property alias timeline: sequenceTimeline
     signal addClip()
     // The audio track asked for a file at app.audioAddMs.

@@ -59,6 +59,14 @@ static QRect startupGeometry()
                  size.width(), size.height());
 }
 
+// A page or dialog of the main window by objectName, loading the ones that
+// wait until they are needed.
+static QObject *findPart(QObject *mainWindow, const QString &name)
+{
+    QMetaObject::invokeMethod(mainWindow, "loadParts");
+    return mainWindow->findChild<QObject *>(name);
+}
+
 int main(int argc, char *argv[])
 {
     if (qEnvironmentVariableIsSet("KADRON_LOG_FILE"))
@@ -249,17 +257,17 @@ int main(int argc, char *argv[])
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_SEEK_MS")) {
             const auto position = qEnvironmentVariableIntValue("KADRON_SCREENSHOT_SEEK_MS");
             QTimer::singleShot(650, &app, [mainWindow, position] {
-                if (auto *player = mainWindow->findChild<QObject *>("editorPlayer"))
-                    player->setProperty("position", position);
+                if (auto *player = findPart(mainWindow, "editorPlayer"))
+                    QMetaObject::invokeMethod(player, "seek", Q_ARG(QVariant, position));
             });
         }
         // KADRON_SCREENSHOT_PALETTE=<query> opens the command palette with that search.
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_PALETTE")) {
             const auto query = qEnvironmentVariable("KADRON_SCREENSHOT_PALETTE");
             QTimer::singleShot(400, &app, [mainWindow, query] {
-                if (auto *palette = mainWindow->findChild<QObject *>("commandPalette")) {
+                if (auto *palette = findPart(mainWindow, "commandPalette")) {
                     QMetaObject::invokeMethod(palette, "show");
-                    if (auto *search = mainWindow->findChild<QObject *>("paletteSearch"))
+                    if (auto *search = findPart(mainWindow, "paletteSearch"))
                         search->setProperty("text", query);
                 }
             });
@@ -268,7 +276,7 @@ int main(int argc, char *argv[])
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_SETTINGS") || qEnvironmentVariableIsSet("KADRON_SCREENSHOT_APPEARANCE")) {
             const auto section = qEnvironmentVariableIntValue("KADRON_SCREENSHOT_SETTINGS");
             QTimer::singleShot(400, &app, [mainWindow, section] {
-                if (auto *dialog = mainWindow->findChild<QObject *>("settingsDialog")) {
+                if (auto *dialog = findPart(mainWindow, "settingsDialog")) {
                     dialog->setProperty("section", section);
                     QMetaObject::invokeMethod(dialog, "open");
                 }
@@ -278,7 +286,7 @@ int main(int argc, char *argv[])
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_DIALOG")) {
             const auto name = qEnvironmentVariable("KADRON_SCREENSHOT_DIALOG");
             QTimer::singleShot(700, &app, [mainWindow, name] {
-                if (auto *dialog = mainWindow->findChild<QObject *>(name))
+                if (auto *dialog = findPart(mainWindow, name))
                     QMetaObject::invokeMethod(dialog, "open");
             });
         }
@@ -289,14 +297,14 @@ int main(int argc, char *argv[])
         }
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_CLOSE")) {
             QTimer::singleShot(400, &app, [mainWindow] {
-                if (auto *dialog = mainWindow->findChild<QObject *>("quitDialog"))
+                if (auto *dialog = findPart(mainWindow, "quitDialog"))
                     QMetaObject::invokeMethod(dialog, "open");
             });
         }
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_TEXT")) {
             const auto text = qEnvironmentVariable("KADRON_SCREENSHOT_TEXT");
             QTimer::singleShot(300, &app, [mainWindow, text] {
-                if (auto *tools = mainWindow->findChild<QObject *>("toolsArea"))
+                if (auto *tools = findPart(mainWindow, "toolsArea"))
                     QMetaObject::invokeMethod(tools, "fillText", Q_ARG(QVariant, text));
             });
         }
@@ -306,7 +314,7 @@ int main(int argc, char *argv[])
             for (const auto &path : qEnvironmentVariable("KADRON_SCREENSHOT_PDF_FILES").split(';', Qt::SkipEmptyParts))
                 files << QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath());
             QTimer::singleShot(300, &app, [mainWindow, mode, files] {
-                if (auto *tools = mainWindow->findChild<QObject *>("toolsArea")) {
+                if (auto *tools = findPart(mainWindow, "toolsArea")) {
                     QMetaObject::invokeMethod(tools, "setPdfMode", Q_ARG(QVariant, mode));
                     QMetaObject::invokeMethod(tools, "takePdfFiles", Q_ARG(QVariant, QVariant(files)));
                 }
@@ -315,7 +323,7 @@ int main(int argc, char *argv[])
             if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_PDF_PREVIEW")) {
                 const auto index = qEnvironmentVariableIntValue("KADRON_SCREENSHOT_PDF_PREVIEW");
                 QTimer::singleShot(2500, &app, [mainWindow, index] {
-                    if (auto *tools = mainWindow->findChild<QObject *>("toolsArea"))
+                    if (auto *tools = findPart(mainWindow, "toolsArea"))
                         QMetaObject::invokeMethod(tools, "openPagePreview", Q_ARG(QVariant, index));
                 });
             }
@@ -325,7 +333,7 @@ int main(int argc, char *argv[])
             for (const auto &path : qEnvironmentVariable("KADRON_SCREENSHOT_IMAGE_FILES").split(';', Qt::SkipEmptyParts))
                 files << QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath());
             QTimer::singleShot(300, &app, [mainWindow, files] {
-                if (auto *images = mainWindow->findChild<QObject *>("imagesArea")) {
+                if (auto *images = findPart(mainWindow, "imagesArea")) {
                     QMetaObject::invokeMethod(images, "addFiles", Q_ARG(QVariant, QVariant(files)));
                     if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_IMAGE_VIEW"))
                         images->setProperty("view", qEnvironmentVariable("KADRON_SCREENSHOT_IMAGE_VIEW"));
@@ -333,7 +341,7 @@ int main(int argc, char *argv[])
             });
             // Edits once the images have been read: select, rotate, then pick a crop shape.
             QTimer::singleShot(1500, &app, [mainWindow] {
-                auto *images = mainWindow->findChild<QObject *>("imagesArea");
+                auto *images = findPart(mainWindow, "imagesArea");
                 if (!images)
                     return;
                 if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_IMAGE_SELECT"))
@@ -349,7 +357,7 @@ int main(int argc, char *argv[])
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_REFRAME_SOURCE")) {
             const auto source = QUrl::fromLocalFile(QFileInfo(qEnvironmentVariable("KADRON_SCREENSHOT_REFRAME_SOURCE")).absoluteFilePath());
             QTimer::singleShot(300, &app, [mainWindow, source] {
-                if (auto *reframe = mainWindow->findChild<QObject *>("reframeArea")) {
+                if (auto *reframe = findPart(mainWindow, "reframeArea")) {
                     QMetaObject::invokeMethod(reframe, "load", Q_ARG(QVariant, QVariant(source)));
                     if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_REFRAME_MODE"))
                         reframe->setProperty("mode", qEnvironmentVariable("KADRON_SCREENSHOT_REFRAME_MODE"));
@@ -359,7 +367,7 @@ int main(int argc, char *argv[])
         if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT_GIF_SOURCE")) {
             const auto source = QUrl::fromLocalFile(QFileInfo(qEnvironmentVariable("KADRON_SCREENSHOT_GIF_SOURCE")).absoluteFilePath());
             QTimer::singleShot(300, &app, [mainWindow, source] {
-                if (auto *tools = mainWindow->findChild<QObject *>("toolsArea"))
+                if (auto *tools = findPart(mainWindow, "toolsArea"))
                     QMetaObject::invokeMethod(tools, "setSource", Q_ARG(QVariant, source));
             });
         }

@@ -3,7 +3,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
-import QtMultimedia
 import Kadron.Backend
 
 // The editor's monitor: the video with the clip's turn, crop and colour
@@ -13,11 +12,14 @@ import Kadron.Backend
 Rectangle {
     id: pane
     required property var app
-    required property MediaPlayer mediaPlayer
+    required property EditorPlayer mediaPlayer
     // The caption size while the inspector's slider is dragged; -1 otherwise.
     property real captionDraftSize: -1
-    readonly property alias videoOutput: videoOutput
+    // Null until the first file is opened.
+    readonly property Item videoOutput: videoLoader.item as Item
     signal importMedia()
+    // The decoder put a new frame on the video.
+    signal frameShown()
 
     // Starts typing in caption `index` on the video.
     function editCaption(index) { captionLayer.edit(index) }
@@ -31,35 +33,41 @@ Rectangle {
             if (drop.urls.length > 0) pane.app.requestOpen(drop.urls[0], false)
         }
     }
-    VideoOutput {
-        id: videoOutput
+    Loader {
+        id: videoLoader
+        readonly property var video: item
         anchors.fill: parent
         anchors.margins: 20
         visible: pane.mediaPlayer.hasVideo
-        fillMode: VideoOutput.PreserveAspectFit
-        TapHandler { onDoubleTapped: pane.app.previewFullscreen = !pane.app.previewFullscreen }
+        active: pane.mediaPlayer.used
+        source: "PreviewVideo.qml"
+    }
+    Connections {
+        target: videoLoader.item
+        function onFrameShown() { pane.frameShown() }
+        function onDoubleTapped() { pane.app.previewFullscreen = !pane.app.previewFullscreen }
     }
     // A clip with a turn, crop or colour change is previewed through
     // this: the shown part of the frame, scaled to fit and turned.
     Item {
         id: lookFrame
-        readonly property rect content: videoOutput.contentRect
+        readonly property rect content: videoLoader.video ? videoLoader.video.contentRect : Qt.rect(0, 0, videoLoader.width, videoLoader.height)
         readonly property var crop: pane.app.lookSourceCrop
         readonly property bool turned: pane.app.clipLook.rotation % 180 !== 0
         readonly property real partWidth: Math.max(1, crop.w * content.width)
         readonly property real partHeight: Math.max(1, crop.h * content.height)
         readonly property real shownWidth: turned ? partHeight : partWidth
         readonly property real shownHeight: turned ? partWidth : partHeight
-        readonly property real fit: Math.min(videoOutput.width / shownWidth, videoOutput.height / shownHeight)
+        readonly property real fit: Math.min(videoLoader.width / shownWidth, videoLoader.height / shownHeight)
         // Where the picture sits in the pane; captions and the crop frame follow it.
         readonly property rect frame: pane.app.lookActive
-            ? Qt.rect(videoOutput.x + (videoOutput.width - shownWidth * fit) / 2, videoOutput.y + (videoOutput.height - shownHeight * fit) / 2, shownWidth * fit, shownHeight * fit)
-            : Qt.rect(videoOutput.x + content.x, videoOutput.y + content.y, content.width, content.height)
+            ? Qt.rect(videoLoader.x + (videoLoader.width - shownWidth * fit) / 2, videoLoader.y + (videoLoader.height - shownHeight * fit) / 2, shownWidth * fit, shownHeight * fit)
+            : Qt.rect(videoLoader.x + content.x, videoLoader.y + content.y, content.width, content.height)
         anchors.fill: parent
         visible: pane.app.lookActive
         ShaderEffectSource {
             id: lookSource
-            sourceItem: videoOutput
+            sourceItem: pane.videoOutput
             hideSource: pane.app.lookActive
             live: true
             visible: false

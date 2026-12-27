@@ -1,7 +1,9 @@
 #include "Startup.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QLibrary>
 #include <QQuickGraphicsConfiguration>
 #include <QQuickWindow>
 #include <QStandardPaths>
@@ -48,7 +50,23 @@ void keepCompiledShaders(QQuickWindow *window, const QString &name)
     window->setGraphicsConfiguration(configuration);
 }
 
-void finishStartup(QQuickWindow *)
+// The first MediaPlayer loads this plugin and the FFmpeg libraries behind it on
+// the UI thread; once they are in memory that takes no time.
+static void loadMultimediaLibraries()
+{
+#ifdef Q_OS_WIN
+    for (const auto &path : QCoreApplication::libraryPaths()) {
+        // QLibrary looks for FFmpeg where Qt will: next to kadron.exe.
+        QLibrary plugin(path + QStringLiteral("/multimedia/ffmpegmediaplugin.dll"));
+        if (QFileInfo::exists(plugin.fileName())) {
+            plugin.load();
+            return;
+        }
+    }
+#endif
+}
+
+void finishStartup(QQuickWindow *window)
 {
 #ifdef Q_OS_WIN
     if (warmDevice().isValid()) {
@@ -58,6 +76,9 @@ void finishStartup(QQuickWindow *)
         });
     }
 #endif
+    QtConcurrent::run(loadMultimediaLibraries).then(window, [window] {
+        QMetaObject::invokeMethod(window, "preloadParts");
+    });
 }
 
 #if defined(Q_OS_WIN) && defined(KADRON_QT_PRIVATE_FONTS)

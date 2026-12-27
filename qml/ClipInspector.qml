@@ -3,7 +3,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtMultimedia
 import Kadron.Backend
 
 // The editor's right-hand panel for the active clip: trim, speed, volume,
@@ -13,7 +12,7 @@ import Kadron.Backend
 ColumnLayout {
     id: inspector
     required property var app
-    required property MediaPlayer mediaPlayer
+    required property EditorPlayer mediaPlayer
     // The caption size while its slider is dragged, for the preview; -1 otherwise.
     readonly property real captionDraftSize: captionStyle.draftSize
     signal chooseMusic()

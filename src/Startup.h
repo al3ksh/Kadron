@@ -21,5 +21,7 @@ void warmUpGraphics();
 // main window's from disk when one closes. Call it before the window shows.
 void keepCompiledShaders(QQuickWindow *window, const QString &name);
 
-// Once `window` is on screen: lets that device go.
+// Once `window` is on screen: lets that device go, reads Qt Multimedia's FFmpeg
+// libraries from disk on another thread, and then has the window build the
+// pages it left out (preloadParts in Main.qml).
 void finishStartup(QQuickWindow *window);

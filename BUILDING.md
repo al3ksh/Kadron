@@ -36,7 +36,9 @@ Shortly after startup Kadron tries a tiny test encode with `h264_nvenc`, `h264_q
 
 ## Startup
 
-`src/Startup.cpp` keeps Qt from holding up the first window: it opens a Direct3D device on another thread while the QML loads, and registers only the fonts Kadron uses plus the Windows fonts for other scripts. Left alone, Qt opens every installed font before the first text, which takes seconds with a few thousand of them. This uses Qt's private headers (`qt6-base` has them) and is left out when they are missing. A new `font.family` in the QML has to be added to `kFamilies` there. `KADRON_ALL_FONTS` loads every font as Qt normally does, for one run.
+The main window is meant to be up well within a second, so `Main.qml` builds only what its first frame shows. Pages other than the editor, the dialogs, the export sheet and the command palette are `LazyPart`/`LazyDialog`s: they load in the background once the window is up, or at once when they are asked for first. Reach them through `ready()` and expect `item` to be null before that. `EditorPlayer.qml` stands in for the editor's `MediaPlayer` until the first file, so Qt Multimedia and FFmpeg stay out of the start; keep `import QtMultimedia` out of anything the first frame loads.
+
+`src/Startup.cpp` does the rest: it opens a Direct3D device on another thread while the QML loads, and registers only the fonts Kadron uses plus the Windows fonts for other scripts. Left alone, Qt opens every installed font before the first text, which takes seconds with a few thousand of them. This uses Qt's private headers (`qt6-base` has them) and is left out when they are missing. A new `font.family` in the QML has to be added to `kFamilies` there. `KADRON_ALL_FONTS` loads every font as Qt normally does, for one run.
 
 ## Startup intro
 
