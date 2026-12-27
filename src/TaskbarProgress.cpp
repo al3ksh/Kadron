@@ -55,73 +55,10 @@ QString linkArguments(IUnknown *item)
     link->Release();
     return QString::fromWCharArray(buffer);
 }
-}
-#endif
 
-TaskbarProgress::TaskbarProgress(QObject *parent) : QObject(parent) {}
-
-TaskbarProgress::~TaskbarProgress()
+// Talks to the shell and looks at every recent file, so it stays off the UI thread.
+void writeJumpList(const QVariantList &recent)
 {
-#ifdef Q_OS_WIN
-    if (m_taskbar)
-        static_cast<ITaskbarList3 *>(m_taskbar)->Release();
-#endif
-}
-
-void TaskbarProgress::setProgress(QObject *window, int percent, bool error)
-{
-#ifdef Q_OS_WIN
-    const auto qwindow = qobject_cast<QWindow *>(window);
-    if (!qwindow)
-        return;
-    if (!m_taskbar && !m_triedCreate) {
-        m_triedCreate = true;
-        ITaskbarList3 *taskbar = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskbarList3,
-                                       reinterpret_cast<void **>(&taskbar)))
-            && SUCCEEDED(taskbar->HrInit()))
-            m_taskbar = taskbar;
-        else if (taskbar)
-            taskbar->Release();
-    }
-    if (!m_taskbar)
-        return;
-    const auto taskbar = static_cast<ITaskbarList3 *>(m_taskbar);
-    const auto hwnd = reinterpret_cast<HWND>(qwindow->winId());
-    if (percent == -2) {
-        taskbar->SetProgressState(hwnd, TBPF_INDETERMINATE);
-        return;
-    }
-    if (percent < 0) {
-        taskbar->SetProgressState(hwnd, TBPF_NOPROGRESS);
-        return;
-    }
-    taskbar->SetProgressState(hwnd, error ? TBPF_ERROR : TBPF_NORMAL);
-    taskbar->SetProgressValue(hwnd, qBound(0, percent, 100), 100);
-#else
-    Q_UNUSED(window) Q_UNUSED(percent) Q_UNUSED(error)
-#endif
-}
-
-void TaskbarProgress::flash(QObject *window)
-{
-#ifdef Q_OS_WIN
-    const auto qwindow = qobject_cast<QWindow *>(window);
-    if (!qwindow || !qwindow->isVisible() || qwindow->isActive())
-        return;
-    FLASHWINFO info{sizeof(FLASHWINFO), reinterpret_cast<HWND>(qwindow->winId()), FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
-    FlashWindowEx(&info);
-#else
-    Q_UNUSED(window)
-#endif
-}
-
-void TaskbarProgress::setJumpList(const QVariantList &recent)
-{
-#ifdef Q_OS_WIN
-    // Screenshot runs leave the real jump list alone.
-    if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT"))
-        return;
     ICustomDestinationList *list = nullptr;
     if (FAILED(CoCreateInstance(CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER, IID_ICustomDestinationList,
                                 reinterpret_cast<void **>(&list))))
@@ -202,6 +139,86 @@ void TaskbarProgress::setJumpList(const QVariantList &recent)
     }
     list->CommitList();
     list->Release();
+}
+}
+#endif
+
+TaskbarProgress::TaskbarProgress(QObject *parent) : QObject(parent) {}
+
+TaskbarProgress::~TaskbarProgress()
+{
+#ifdef Q_OS_WIN
+    if (m_taskbar)
+        static_cast<ITaskbarList3 *>(m_taskbar)->Release();
+#endif
+}
+
+void TaskbarProgress::setProgress(QObject *window, int percent, bool error)
+{
+#ifdef Q_OS_WIN
+    const auto qwindow = qobject_cast<QWindow *>(window);
+    // Nothing to clear until a job has shown progress; creating the taskbar
+    // object takes a moment, and every start would pay for it.
+    if (!qwindow || (percent < 0 && percent != -2 && !m_taskbar))
+        return;
+    if (!m_taskbar && !m_triedCreate) {
+        m_triedCreate = true;
+        ITaskbarList3 *taskbar = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskbarList3,
+                                       reinterpret_cast<void **>(&taskbar)))
+            && SUCCEEDED(taskbar->HrInit()))
+            m_taskbar = taskbar;
+        else if (taskbar)
+            taskbar->Release();
+    }
+    if (!m_taskbar)
+        return;
+    const auto taskbar = static_cast<ITaskbarList3 *>(m_taskbar);
+    const auto hwnd = reinterpret_cast<HWND>(qwindow->winId());
+    if (percent == -2) {
+        taskbar->SetProgressState(hwnd, TBPF_INDETERMINATE);
+        return;
+    }
+    if (percent < 0) {
+        taskbar->SetProgressState(hwnd, TBPF_NOPROGRESS);
+        return;
+    }
+    taskbar->SetProgressState(hwnd, error ? TBPF_ERROR : TBPF_NORMAL);
+    taskbar->SetProgressValue(hwnd, qBound(0, percent, 100), 100);
+#else
+    Q_UNUSED(window) Q_UNUSED(percent) Q_UNUSED(error)
+#endif
+}
+
+void TaskbarProgress::flash(QObject *window)
+{
+#ifdef Q_OS_WIN
+    const auto qwindow = qobject_cast<QWindow *>(window);
+    if (!qwindow || !qwindow->isVisible() || qwindow->isActive())
+        return;
+    FLASHWINFO info{sizeof(FLASHWINFO), reinterpret_cast<HWND>(qwindow->winId()), FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+    FlashWindowEx(&info);
+#else
+    Q_UNUSED(window)
+#endif
+}
+
+void TaskbarProgress::setJumpList(const QVariantList &recent)
+{
+#ifdef Q_OS_WIN
+    // Screenshot runs leave the real jump list alone.
+    if (qEnvironmentVariableIsSet("KADRON_SCREENSHOT") || (m_jumpListSet && recent == m_jumpList))
+        return;
+    m_jumpListSet = true;
+    m_jumpList = recent;
+    // One thread, so a later list always lands after an earlier one.
+    m_jumpListThread.setMaxThreadCount(1);
+    m_jumpListThread.start([recent] {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)))
+            return;
+        writeJumpList(recent);
+        CoUninitialize();
+    });
 #else
     Q_UNUSED(recent)
 #endif

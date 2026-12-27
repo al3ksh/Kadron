@@ -3,6 +3,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <QObject>
+#include <QThreadPool>
 #include <QVariantList>
 
 // Progress on the window's taskbar button, a flash when a job ends while
@@ -28,4 +29,7 @@ public:
 private:
     void *m_taskbar = nullptr;
     bool m_triedCreate = false;
+    bool m_jumpListSet = false;
+    QVariantList m_jumpList;
+    QThreadPool m_jumpListThread;
 };
